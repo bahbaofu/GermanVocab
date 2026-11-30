@@ -3,7 +3,9 @@ package com.example.germanvocab
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -15,6 +17,7 @@ class MainActivity : Activity() {
     private lateinit var box: LinearLayout
     private lateinit var sp: Spinner
     private lateinit var shuf: CheckBox
+    private lateinit var prev: TextView
 
     private fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
     private fun tv(t: String, sz: Float = 18f) = TextView(this).apply { text = t; textSize = sz; setPadding(0, 12, 0, 12) }
@@ -22,6 +25,28 @@ class MainActivity : Activity() {
         orientation = LinearLayout.HORIZONTAL
         b.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
     }
+    private fun seek(label: String, key: String, min: Int, max: Int, def: Int): View {
+        val t = tv("$label: ${Store.p.getInt(key, def)}", 14f)
+        val s = SeekBar(this).apply {
+            this.max = max - min
+            progress = Store.p.getInt(key, def) - min
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, v: Int, u: Boolean) {
+                    Store.p.edit().putInt(key, v + min).apply(); t.text = "$label: ${v + min}"; preview()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        return LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(t); addView(s) }
+    }
+
+    private fun preview() {
+        if (!::prev.isInitialized) return
+        prev.setTextColor(Color.rgb(Store.p.getInt("cr", 255), Store.p.getInt("cg", 235), Store.p.getInt("cb", 59)))
+        prev.textSize = Store.p.getInt("size", 22).toFloat()
+    }
+
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     override fun onCreate(b: Bundle?) {
@@ -41,6 +66,17 @@ class MainActivity : Activity() {
         root.addView(sp); root.addView(shuf)
         root.addView(row(btn("▶ 朗讀") { play() }, btn("■ 停止") { stopService(Intent(this, SpeakService::class.java)) }))
         root.addView(row(btn("單字卡") { cards() }, btn("測驗") { quiz() }))
+        root.addView(seek("語速 %", "rate", 50, 150, 85))
+        root.addView(CheckBox(this).apply {
+            text = "懸浮窗(亮屏時顯示在其他 App 上)"; isChecked = Store.p.getBoolean("ov", true)
+            setOnCheckedChangeListener { _, c -> Store.p.edit().putBoolean("ov", c).apply() }
+        })
+        root.addView(seek("懸浮字體大小", "size", 12, 40, 22))
+        root.addView(seek("字體顏色 紅", "cr", 0, 255, 255))
+        root.addView(seek("字體顏色 綠", "cg", 0, 255, 235))
+        root.addView(seek("字體顏色 藍", "cb", 0, 255, 59))
+        prev = tv("Beispiel 範例 example", 22f).apply { setBackgroundColor(Color.parseColor("#555555")) }
+        root.addView(prev); preview()
         root.addView(info); root.addView(box)
         refresh()
     }
@@ -77,6 +113,11 @@ class MainActivity : Activity() {
     private fun play() {
         val p = pool()
         if (p.isEmpty()) { toast("請先匯入詞表"); return }
+        if (Store.p.getBoolean("ov", true) && !Settings.canDrawOverlays(this)) {
+            toast("請開啟「顯示在其他應用上層」權限,然後回來再按朗讀")
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
         Store.play = if (shuf.isChecked) p.shuffled() else p
         val i = Intent(this, SpeakService::class.java)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)

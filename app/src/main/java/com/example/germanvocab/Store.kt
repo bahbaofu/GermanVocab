@@ -1,30 +1,33 @@
 package com.example.germanvocab
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.io.File
 
 // box 0-6 = Leitner 熟練度等級;due = 下次複習時間
 data class W(val level: String, val cat: String, val de: String, val pr: String, val zh: String,
-             val en: String, val ex: String, val exEn: String, var box: Int = 0, var due: Long = 0L)
+             val en: String, val ex: String, val exEn: String, var box: Int = 0, var due: Long = 0L, val exZh: String = "")
 
 object Store {
     val words = mutableListOf<W>()
     var play: List<W> = emptyList()
     private var f: File? = null
+    lateinit var p: SharedPreferences
     private val days = intArrayOf(0, 1, 2, 4, 8, 16, 32)
 
     fun init(c: Context) {
         if (f != null) return
+        p = c.getSharedPreferences("gv", 0)
         f = File(c.filesDir, "words.tsv")
         f!!.takeIf { it.exists() }?.readLines()?.forEach {
             val p = it.split("\t")
-            if (p.size >= 10) words.add(W(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8].toInt(), p[9].toLong()))
+            if (p.size >= 10) words.add(W(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8].toInt(), p[9].toLong(), p.getOrElse(10) { "" }))
         }
     }
 
     fun save() {
         f?.writeText(words.joinToString("\n") {
-            listOf(it.level, it.cat, it.de, it.pr, it.zh, it.en, it.ex, it.exEn, it.box, it.due).joinToString("\t")
+            listOf(it.level, it.cat, it.de, it.pr, it.zh, it.en, it.ex, it.exEn, it.box, it.due, it.exZh).joinToString("\t")
         })
     }
 
@@ -59,7 +62,7 @@ object Store {
         return rows
     }
 
-    // CSV 欄位順序:德語,讀音,中文,英文,例句,例句翻譯,分類
+    // CSV 欄位順序:德語,讀音,中文,英文,例句,例句英文翻譯,分類,例句中文翻譯(可省略)
     fun importCsv(text: String, level: String): Int {
         val old = words.filter { it.level == level }.associateBy { it.de }
         words.removeAll { it.level == level }
@@ -68,7 +71,7 @@ object Store {
             if (r.size < 6) continue
             fun c(i: Int) = r.getOrElse(i) { "" }.replace("\t", " ").replace("\n", " ").trim()
             val o = old[c(0)]
-            words.add(W(level, c(6), c(0), c(1), c(2), c(3), c(4), c(5), o?.box ?: 0, o?.due ?: 0L))
+            words.add(W(level, c(6), c(0), c(1), c(2), c(3), c(4), c(5), o?.box ?: 0, o?.due ?: 0L, c(7)))
             n++
         }
         save()
