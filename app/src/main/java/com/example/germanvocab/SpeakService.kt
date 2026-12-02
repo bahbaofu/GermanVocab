@@ -57,6 +57,9 @@ class SpeakService : Service(), TextToSpeech.OnInitListener {
         if (playing) step()
     }
 
+    // 順序朗讀時記住目前位置,下次從這個詞繼續
+    private fun savePos() { if (!Store.shuffled) Store.p.edit().putInt("pos_" + Store.scope, i).apply() }
+
     private fun next() { h.postDelayed({ s++; step() }, 350) }
 
     override fun onStartCommand(it: Intent?, f: Int, id: Int): Int {
@@ -70,7 +73,7 @@ class SpeakService : Service(), TextToSpeech.OnInitListener {
             }
         }
         if (Store.play.isEmpty()) { stopSelf(); return START_NOT_STICKY }
-        i = 0; s = 0; segs = build(Store.play[0]); playing = true
+        i = Store.start.coerceIn(0, Store.play.size - 1); s = 0; segs = build(Store.play[i]); playing = true; savePos()
         wl?.acquire(6 * 3600 * 1000L)
         val n = notif()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -83,7 +86,7 @@ class SpeakService : Service(), TextToSpeech.OnInitListener {
         if (!playing || !ready) return
         if (s >= segs.size) {
             i = (i + 1) % Store.play.size
-            segs = build(Store.play[i]); s = 0
+            segs = build(Store.play[i]); s = 0; savePos()
             getSystemService(NotificationManager::class.java).notify(1, notif())
         }
         val (loc, t) = segs[s]
@@ -116,7 +119,7 @@ class SpeakService : Service(), TextToSpeech.OnInitListener {
             m.addView(t, lp); wm = m; tvO = t
         }
         tvO!!.apply {
-            text = "${w.de}\n${w.pr}\n${w.zh} · ${w.en}"
+            text = "${w.de}\n${w.zh}\n${w.ex}\n${w.exZh}"
             setTextColor(Color.rgb(Store.p.getInt("cr", 255), Store.p.getInt("cg", 235), Store.p.getInt("cb", 59)))
             textSize = Store.p.getInt("size", 22).toFloat()
             setShadowLayer(8f, 0f, 0f, Color.BLACK)
