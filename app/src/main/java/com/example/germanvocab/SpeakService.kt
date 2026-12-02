@@ -5,38 +5,30 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.media.AudioAttributes
+import android.os.*
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
-import android.os.*
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import java.util.Locale
+import android.widget.Toast
 
-class SpeakService : Service(), TextToSpeech.OnInitListener {
-    private var tts: TextToSpeech? = null
-    private var ready = false
+class SpeakService : Service() {
     private var playing = false
     private var i = 0
     private var s = 0
-    private var segs = listOf<Pair<Locale, String>>()
+    private var segs = listOf<Pair<String, String>>()
+    private val warned = HashSet<String>()
     private val h = Handler(Looper.getMainLooper())
     private var wl: PowerManager.WakeLock? = null
     private var tvO: TextView? = null
     private var wm: WindowManager? = null
-    private val de: Locale = Locale.GERMAN
-    private val zh: Locale = Locale.TRADITIONAL_CHINESE
-    private val en: Locale = Locale.ENGLISH
 
     override fun onBind(p0: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        Store.init(this)
-        tts = TextToSpeech(this, this)
+        Store.init(this); Speaker.init(this)
         wl = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gv:tts")
         wl?.setReferenceCounted(false)
         if (Build.VERSION.SDK_INT >= 26)
@@ -44,59 +36,63 @@ class SpeakService : Service(), TextToSpeech.OnInitListener {
                 .createNotificationChannel(NotificationChannel("r", "朗讀", NotificationManager.IMPORTANCE_LOW))
     }
 
-    override fun onInit(status: Int) {
-        ready = status == TextToSpeech.SUCCESS
-        tts?.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-        tts?.setSpeechRate(0.85f)
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {}
-            override fun onDone(id: String?) { next() }
-            override fun onError(id: String?) { next() }
-        })
-        if (playing) step()
-    }
-
-    // 順序朗讀時記住目前位置,下次從這個詞繼續
-    private fun savePos() { if (!Store.shuffled) Store.p.edit().putInt("pos_" + Store.scope, i).apply() }
-
-    private fun next() { h.postDelayed({ s++; step() }, 350) }
-
     override fun onStartCommand(it: Intent?, f: Int, id: Int): Int {
         when (it?.action) {
             "stop" -> { stopSelf(); return START_NOT_STICKY }
             "pause" -> {
                 playing = !playing
-                if (playing) { wl?.acquire(6 * 3600 * 1000L); step() } else tts?.stop()
+                h.removeCallbacksAndMessages(null)
+                if (playing) { wl?.acquire(6 * 3600 * 1000L); step() } else Speaker.stop()
                 getSystemService(NotificationManager::class.java).notify(1, notif())
                 return START_NOT_STICKY
             }
         }
         if (Store.play.isEmpty()) { stopSelf(); return START_NOT_STICKY }
-        i = Store.start.coerceIn(0, Store.play.size - 1); s = 0; segs = build(Store.play[i]); playing = true; savePos()
+        i = Store.start.coerceIn(0, Store.play.size - 1); s = 0; segs = build(Store.play[i]); playing = true
+        savePos(); warned.clear()
+        Speaker.done = { h.postDelayed({ s++; step() }, 350) }
         wl?.acquire(6 * 3600 * 1000L)
         val n = notif()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         else startForeground(1, n)
-        if (ready) step()
+        step()
         return START_NOT_STICKY
     }
 
+    // 順序朗讀時記住目前位置
+    private fun savePos() { if (!Store.shuffled) Store.p.edit().putInt("pos_" + Store.scope, i).apply() }
+
     private fun step() {
-        if (!playing || !ready) return
+        if (!playing) return
         if (s >= segs.size) {
-            i = (i + 1) % Store.play.size
-            segs = build(Store.play[i]); s = 0; savePos()
+            i = (i + 1) % Store.play.size; segs = build(Store.play[i]); s = 0; savePos()
             getSystemService(NotificationManager::class.java).notify(1, notif())
         }
-        val (loc, t) = segs[s]
-        if (tts!!.setLanguage(loc) < 0) { h.postDelayed({ s++; step() }, 300); return }
-        tts!!.setSpeechRate(Store.p.getInt("rate", 85) / 100f)
+        if (segs.isEmpty()) { Toast.makeText(this, "所有朗讀項目的次數都是 0", Toast.LENGTH_LONG).show(); stopSelf(); return }
         overlay(Store.play[i])
-        tts!!.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u")
+        val (l, t) = segs[s]
+        when (Speaker.speak(l, t)) {
+            1 -> {}
+            0 -> h.postDelayed({ step() }, 500)
+            else -> {
+                if (warned.add(l)) Toast.makeText(this, "${mapOf("de" to "德語", "zh" to "中文", "en" to "英文")[l]}語音不可用,請到 App「設定」選擇支援的引擎", Toast.LENGTH_LONG).show()
+                h.postDelayed({ s++; step() }, 300)
+            }
+        }
     }
 
-    // 懸浮窗:透明背景、可拖動、顏色/大小讀取設定
+    // 每個項目依設定的次數重複朗讀(0 = 不唸)
+    private fun build(w: W): List<Pair<String, String>> {
+        val d = w.de.replace(Regex("\\(.*?\\)"), "").trim()
+        val sp = d.replace(Regex("^(der|die|das) "), "").replace(" ", "").toCharArray().joinToString(", ")
+        val r = mutableListOf<Pair<String, String>>()
+        fun add(k: String, def: Int, l: String, t: String) { if (t.isNotBlank()) repeat(Store.p.getInt(k, def)) { r.add(l to t) } }
+        add("n_cat", 1, "zh", "分類,${w.cat.substringBefore(" ")}")
+        add("n_de", 1, "de", d); add("n_sp", 1, "de", sp); add("n_zh", 1, "zh", w.zh); add("n_en", 1, "en", w.en)
+        add("n_ex", 1, "de", w.ex); add("n_exzh", 1, "zh", w.exZh); add("n_exen", 0, "en", w.exEn)
+        return r
+    }
+
     private fun overlay(w: W?) {
         if (w == null || !Store.p.getBoolean("ov", true) || !Settings.canDrawOverlays(this)) { hideOv(); return }
         if (tvO == null) {
@@ -128,14 +124,6 @@ class SpeakService : Service(), TextToSpeech.OnInitListener {
 
     private fun hideOv() { tvO?.let { try { wm?.removeView(it) } catch (_: Exception) {} }; tvO = null }
 
-    // 順序:分類 → 德語 → 拼寫 → 中文 → 英文 → 德語例句
-    private fun build(w: W): List<Pair<Locale, String>> {
-        val d = w.de.replace(Regex("\\(.*?\\)"), "").trim()
-        val spell = d.replace(Regex("^(der|die|das) "), "").replace(" ", "").toCharArray().joinToString(", ")
-        return listOf(zh to "分類,${w.cat.substringBefore(" ")}", de to d, de to spell,
-            zh to w.zh, en to w.en, de to w.ex, zh to w.exZh).filter { it.second.isNotBlank() }
-    }
-
     private fun notif(): Notification {
         fun pi(a: String) = PendingIntent.getService(this, a.hashCode(),
             Intent(this, SpeakService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -149,10 +137,10 @@ class SpeakService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        playing = false
         h.removeCallbacksAndMessages(null)
-        hideOv()
-        tts?.shutdown()
-        wl?.release()
+        Speaker.done = null; Speaker.stop()
+        hideOv(); wl?.release()
         super.onDestroy()
     }
 }
